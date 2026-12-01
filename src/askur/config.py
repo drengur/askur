@@ -14,17 +14,26 @@ class Config:
         self.config_env_file: str = ""
         self.load_from_env_file()
 
-    def list_variables(self):
-
-        print("\nCurrent configuration variables:")
-        print(f"Config file: {self.config_env_file}")
-        print("-" * 50)
+    def __str__(self) -> str:
+        output = "\nCurrent configuration variables:\n"
+        output += f"Config file: {self.config_env_file}\n"
+        output += "-" * 50 + "\n"
         for key, value in self.env_variables.items():
             if os.environ.get(key) is not None:
-                print(f"{key}: {os.environ[key]}")
+                output += f"{key}: {os.environ[key]}\n"
             else:
-                print(f"{key}: {value}")
-        print("-" * 50)
+                output += f"{key}: {value}\n"
+        output += "-" * 50 + "\n"
+        return output
+
+    def list_variables(self):
+        output = ""
+        for key, value in self.env_variables.items():
+            if os.environ.get(key) is not None:
+                output += f"{key}: {os.environ[key]}\n"
+            else:
+                output += f"{key}: {value}\n"
+        return output
 
     def get_default_folders(self) -> list[str]:
         if os.name == "nt":

@@ -279,4 +279,5 @@ def rename_collection(old_name: str = None, new_name: str = None) -> None:
 
 
 def list_configuration() -> None:
-    Config().list_variables()
+    """Print the current configuration variables."""
+    print(Config())
