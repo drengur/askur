@@ -22,6 +22,7 @@ class Search:
         id: int = -1,
         output_json: bool = False,
         output_list: bool = False,
+        offset: int = 0,
     ) -> None:
         assert isinstance(collection, str) and collection, (
             "Collection name must be a non-empty string."
@@ -35,10 +36,13 @@ class Search:
         assert (output_json and output_list) is False, (
             "Cannot set both output_json and output_list to True."
         )
+        assert isinstance(offset, int) and offset >= 0, (
+            "Offset must be a non-negative integer."
+        )
 
         self.mmap = Mapping(collection)
         self._fuzzy_match = fuzzy_match
-        self._limit = limit  # 0 means no limit
+        self._limit = limit or 0  # 0 means no limit
         self._case_insensitive = case_insensitive
         self._collection_name = collection
         self._nr_results = 0
@@ -50,6 +54,9 @@ class Search:
         self._id = id
         self._output_json = output_json
         self._output_list = output_list
+        self._offset = offset or 0
+
+        self._max_results = self._limit + self._offset
 
     def __enter__(self):
         """Enter the runtime context related to this object."""
@@ -115,7 +122,7 @@ class Search:
         if self._sort_ascending or self._sort_descending:
             return False
 
-        return self._limit > 0 and self._nr_results >= self._limit
+        return self._max_results > 0 and self._nr_results >= self._max_results
 
     @property
     def count_collection_items(self) -> int:
@@ -259,24 +266,17 @@ class Search:
             from askur.scan import Scanner
 
             scanner = Scanner(qb_instance, self)
-            if self._sort_ascending or self._sort_descending:
-                yield from self.sorted_results(scanner.start_scan)
-            else:
-                yield from [self.format_output(item) for item in scanner.start_scan()]
+            yield from self.sorted_results(scanner.start_scan)
             return
 
         from askur.lookup import Lookup
 
         lookup = Lookup(self, qb_instance)
-        if self._sort_ascending or self._sort_descending:
-            yield from self.sorted_results(lookup.lookup)
-        else:
-            yield from [self.format_output(item) for item in lookup.lookup()]
+        yield from self.sorted_results(lookup.lookup)
 
     def sorted_results(self, method) -> Iterator[dict[str, list[str]] | dict[str, int]]:
         """Return the search results sorted by key."""
         results = list(method())
-
         if not results:
             return iter([])
 
@@ -296,14 +296,20 @@ class Search:
                 key=key_func,
                 reverse=True,
             )
-        elif self._sort_ascending:
+        if self._sort_ascending:
             results = sorted(
                 results,
                 key=key_func,
             )
 
-        if self._limit > 0:
-            return iter([self.format_output(res) for res in results[: self._limit]])
+        if self._offset > 0 and self._offset < len(results) and self._limit == 0:
+            results = results[self._offset :]
+        elif self._offset > 0 and self._offset >= len(results):
+            results = []
+        elif self._offset > 0 and self._offset < len(results) and self._limit > 0:
+            results = results[self._offset : self._offset + self._limit]
+        elif self._offset == 0 and self._limit > 0:
+            results = results[: self._limit]
         return iter([self.format_output(res) for res in results])
 
     def close(self):
@@ -365,6 +371,9 @@ def main():
     arg_parser.add_argument(
         "--list", action="store_true", help="Output results as a list."
     )
+    arg_parser.add_argument(
+        "--offset", "-o", type=int, default=0, help="Offset for search results."
+    )
 
     args = arg_parser.parse_args()
 
@@ -377,6 +386,7 @@ def main():
     id = args.id if args.id > -1 else -1
     sort_ascending = args.asc
     sort_descending = args.desc
+    offset = args.offset
 
     with Search(
         collection=collection,
@@ -389,6 +399,7 @@ def main():
         id=id,
         output_json=args.json,
         output_list=args.list,
+        offset=offset,
     ) as s:
         try:
             for item in s.search(query):

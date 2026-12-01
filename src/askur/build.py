@@ -638,7 +638,7 @@ class Trie:
                     self.short_text_bits_filename.with_suffix(".length"), "ab"
                 ) as fb:
                     for item in text_lengths:
-                        fb.write(item.to_bytes(2, "big"))
+                        fb.write(item.to_bytes(byte_len, "big"))
                 text_lengths.clear()
 
         # don't forget to append the last sum_index,
@@ -657,7 +657,7 @@ class Trie:
                 self.short_text_bits_filename.with_suffix(".length"), "ab"
             ) as fb:
                 for item in text_lengths:
-                    fb.write(item.to_bytes(2, "big"))
+                    fb.write(item.to_bytes(byte_len, "big"))
 
         return byte_len
 
@@ -672,7 +672,7 @@ class Trie:
         nr_chr_bits: int = 0
         total_index: int = 0
 
-        chr_bit_number: int = self._bw_byte_size * 8 # usually 24 bits
+        chr_bit_number: int = self._bw_byte_size * 8  # usually 24 bits
 
         with io.open(self.hc_bits_filename, "rb") as fhc:
             while True:
