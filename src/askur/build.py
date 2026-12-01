@@ -595,11 +595,7 @@ class Trie:
 
         # total length of all short texts
         total_short_len: int = sum(len(value) for value in data_values)
-
-        # byte_length is minimum number of bytes needed to represent total_short_len
-        byte_len = m.ceil(
-            total_short_len.bit_length() / 8
-        )  # minimum number of bytes needed to represent total_short_len
+        byte_len = max(1, (total_short_len.bit_length() + 7) // 8) + 1
 
         short_texts: list[bytes] = []
         sum_index: int = 0
