@@ -59,7 +59,8 @@ class Config:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as f:
             for key, value in self.defaults().items():
-                self.env_variables[key] = os.environ[key] = value
+                os.environ.setdefault(key, value)
+                self.env_variables[key] = os.environ[key]
                 f.write(f"{key}={value}\n")
 
     def load_from_env_file(self) -> None:
