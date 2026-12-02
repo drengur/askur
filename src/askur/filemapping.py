@@ -432,7 +432,10 @@ class Mapping:
         # short_text length:
         sh_len: int = int.from_bytes(
             self.section_slice(
-                self._index_values_length, index_value * 2, index_value * 2 + 2
+                self._index_values_length,
+                index_value * self.nr_bytes_in_index_block,
+                index_value * self.nr_bytes_in_index_block
+                + self.nr_bytes_in_index_block,
             ),
             byteorder="big",
             signed=False,
@@ -522,7 +525,6 @@ class Mapping:
         text_array: list[bytes] = (
             res.split(A.UNIT_SEPARATOR) if A.UNIT_SEPARATOR in res else [res]
         )
-
         return sorted([txt.decode("utf-8") for txt in text_array])
 
     def close(self):

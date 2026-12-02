@@ -608,9 +608,9 @@ class Trie:
         tmp_txt: bytes = b""
 
         for _, idxs in enumerate(self._index):
-            tmp_txt = A.UNIT_SEPARATOR.join([data_values[idx] for idx in idxs])
             idxs.sort()  # sort to make sure indexes are unique
             idxs_str = "_".join([str(i) for i in idxs])
+            tmp_txt = A.UNIT_SEPARATOR.join([data_values[idx] for idx in idxs])
 
             text_lengths.append(len(tmp_txt))
             if idxs_str not in indices:
