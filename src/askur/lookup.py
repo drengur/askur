@@ -120,6 +120,14 @@ class Lookup:
                     accumulated=next_query + [i_letter],
                 )
 
+    def _flatten_list(self, query: list[list[int]]) -> list[int]:
+        """helper method to flatten a list of integers."""
+        return [
+            item
+            for sublist in query
+            for item in (sublist if isinstance(sublist, list) else [sublist])
+        ]
+
     def _underscore_search(
         self, s_index, query, start
     ) -> Iterator[dict[str, list[str]]]:
@@ -150,18 +158,12 @@ class Lookup:
                 next_mb_query = next_query[:]
 
                 rest_mbs = self._get_rest_of_multibyte(nr_hc, i_letter, [i_letter])
-
                 for mbs in rest_mbs:
                     mb_query = next_mb_query[:]
                     mb_query[start] = mbs
                     # flatten the multibyte query:
-                    mb_query = [
-                        item
-                        for sublist in mb_query
-                        for item in (
-                            sublist if isinstance(sublist, list) else [sublist]
-                        )
-                    ]
+                    mb_query = self._flatten_list(mb_query)
+                    self._all_mb_queries.append(mb_query)
                     yield from self._lookup(mb_query, s_index, start)
 
                 continue
@@ -186,9 +188,10 @@ class Lookup:
         results = []
         mb_start, mb_end = self.mmap.calculate_select(nr_hc + 1)
         mb_chr_range = self.mmap.get_trie_range(mb_start, mb_end)
-
         for mb_chr_index, mb_chr in enumerate(mb_chr_range):
             sub_res = res[:]
+            if mb_chr in (alpha.UNDERSCORE, alpha.WILDCARD):
+                mb_chr *= -1
             sub_res.append(mb_chr)
             nr_hc = self.mmap.calculate_hc(mb_start + mb_chr_index)
 

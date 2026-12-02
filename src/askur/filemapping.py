@@ -234,12 +234,17 @@ class Mapping:
 
         value: int = 0
         end_byte: int = start_byte
+        max_end_index: int = self._s_bits.end - self._s_bits.start
 
         while total_sum < end_select:
             start_byte = end_byte
-            end_byte = (
-                start_byte + 16
-            )  # read 16 bytes at a time, to reduce the number of calls to section_slice
+            start_byte = (
+                max_end_index - 1 if start_byte > max_end_index - 1 else start_byte
+            )
+            # read 16 bytes at a time, to reduce the number of calls to section_slice, if possible
+            end_byte = start_byte + 16
+            end_byte = min(end_byte, max_end_index)
+
             for value in self.section_slice(self._s_bits, start_byte, end_byte):
                 bit_count = value.bit_count()
                 if not value or r_start == 7 and total_sum + bit_count < start_select:
