@@ -47,6 +47,7 @@ class Search:
         self._collection_name = collection
         self._nr_results = 0
         self._fuzzy_match_query = None
+        self._fuzzy_seen: set[str] = set()
         self._exists = self._set_check_if_key_exists(exists)  # check if key exists mode
 
         self._sort_ascending = sort_ascending
@@ -76,9 +77,12 @@ class Search:
         key: str
         if self._fuzzy_match:
             key = list(value.keys())[0]
-            if key == self._fuzzy_match_query:
-                self._nr_results -= 1  # Don't count the original query word as a result
-                return None  # Skip the original query word in fuzzy search results
+            if key == self._fuzzy_match_query or key in self._fuzzy_seen:
+                # Skip the original query word, and words reached by more than one
+                # edit (e.g. 'þ' from 'þþ' by deleting either letter)
+                self._nr_results -= 1
+                return None
+            self._fuzzy_seen.add(key)
         if self._exists:
             val: list[str] | int = (
                 0
@@ -247,6 +251,7 @@ class Search:
 
         # init search state
         self._nr_results = 0
+        self._fuzzy_seen: set[str] = set()
         if query_string != "":
             self.id = -1
 
@@ -263,16 +268,58 @@ class Search:
             self._fuzzy_match_query = query_string
 
         if qb_instance.query_type == "scan":
-            from askur.scan import Scanner
-
-            scanner = Scanner(qb_instance, self)
-            yield from self.sorted_results(scanner.start_scan)
+            yield from self.sorted_results(lambda: self._scan(qb_instance))
             return
 
         from askur.lookup import Lookup
 
         lookup = Lookup(self, qb_instance)
         yield from self.sorted_results(lookup.lookup)
+
+    def _scan(self, qb_instance) -> Iterator[dict]:
+        """Run a scan query.
+
+        The scanner matches bytes, so an unescaped '_' only matches one-byte
+        characters. If the collection has multibyte characters, the query is also
+        scanned with each '_' replaced by a multibyte character of every length in
+        use ('_' -> [n, any byte] * n). Every reported word is checked against the
+        query at character level, which also removes byte-level false positives.
+        """
+        import itertools
+        from askur.query_builder import QueryBuilder
+        from askur.scan import Scanner
+
+        word_filter = qb_instance.matcher()
+        seen: set[int] = set()
+        yield from Scanner(qb_instance, self, word_filter, seen).start_scan()
+
+        mb_sizes = sorted({ord(c) for c in self.alphabet} & {2, 3, 4})
+        query = qb_instance.sanitized_query
+        underscores = [i for i, c in enumerate(query) if c == QueryBuilder.UNDERSCORE]
+        if not mb_sizes or not underscores:
+            return
+
+        for sizes in itertools.product([1] + mb_sizes, repeat=len(underscores)):
+            if all(size == 1 for size in sizes):
+                continue  # the plain query, already scanned
+            variant: list[int] = []
+            replacement = dict(zip(underscores, sizes))
+            for i, c in enumerate(query):
+                size = replacement.get(i, 1)
+                if size == 1:
+                    variant.append(c)
+                else:
+                    variant.extend([size] + [QueryBuilder.UNDERSCORE] * size)
+            variant_qb = QueryBuilder(
+                qb_instance.original_query,
+                case_insensitive=self._case_insensitive,
+                byte_query=variant,
+            )
+            if variant_qb.query_type != "scan":
+                continue
+            yield from Scanner(variant_qb, self, word_filter, seen).start_scan()
+            if self.search_completed():
+                return
 
     def sorted_results(self, method) -> Iterator[dict[str, list[str]] | dict[str, int]]:
         """Return the search results sorted by key."""
@@ -284,11 +331,19 @@ class Search:
         if self._id > -1:
             return iter([self.format_output(res) for res in results])
 
+        # Rank of each letter in the collection's alphabet. Upper and lower case
+        # sort together, but a collection only stores the letters it uses, so the
+        # lowercase form may be missing; fall back to the letter itself then.
+        rank = {c: i for i, c in enumerate(self.alphabet)}
+
+        def char_rank(c: str) -> int:
+            if ord(c) >= 255:
+                return -1
+            lower = c.casefold()
+            return rank.get(lower, rank.get(c, -1)) if len(lower) == 1 else rank.get(c, -1)
+
         def key_func(item):
-            return [
-                self.alphabet.index(c) if ord(c) < 255 else -1
-                for c in next(iter(item)).casefold()
-            ]
+            return [char_rank(c) for c in next(iter(item))]
 
         if self._sort_descending:
             results = sorted(

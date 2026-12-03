@@ -1,3 +1,5 @@
+import re
+
 from askur.alphabet import Alphabet
 
 alpha = Alphabet()
@@ -12,6 +14,8 @@ class QueryBuilder:
     TYPE_SCAN = "scan"
     TYPE_ID = "id"
 
+    UNDERSCORE = alpha.UNDERSCORE
+
     query: dict = None
     _has_wildcard: bool = False
     _has_underscore: bool = False
@@ -24,8 +28,12 @@ class QueryBuilder:
         key_exists: bool = False,
         sorted_results: bool = False,
         id: int = -1,
+        byte_query: list[int] | None = None,
     ):
+        """byte_query: an already sanitized query (see sanitize_query) to use
+        instead of converting `query`; `query` is then only kept for reference."""
         self.original_query = query
+        self._byte_query = byte_query
         self._fuzzy_match = fuzzy_match
         self._case_insensitive = case_insensitive
         self._has_wildcard = False
@@ -62,6 +70,7 @@ class QueryBuilder:
             )
 
         san_query = self.sanitize_query()
+        self.sanitized_query: list[int] = san_query
         if self._id > -1:
             self.query["type"] = self.TYPE_ID
             return
@@ -97,6 +106,10 @@ class QueryBuilder:
 
     def sanitize_query(self) -> dict[bytes, int]:
         """Return a sanitized query dictionary containing only the original query."""
+        if self._byte_query is not None:
+            self._has_wildcard = alpha.WILDCARD in self._byte_query
+            self._has_underscore = alpha.UNDERSCORE in self._byte_query
+            return list(self._byte_query)
         byte_query = (
             alpha.convert_str_to_bytes(self.original_query)
             if self.original_query is not None
@@ -112,12 +125,33 @@ class QueryBuilder:
                 continue
             if back_slashed and value in (alpha.WILDCARD, alpha.UNDERSCORE):
                 value = -value
-                back_slashed = False
+            back_slashed = False  # a backslash only escapes the next character
             sanitized_query.append(value)
 
         self._has_wildcard = alpha.WILDCARD in sanitized_query
         self._has_underscore = alpha.UNDERSCORE in sanitized_query
         return sanitized_query
+
+    def matcher(self):
+        """Return a function that checks a whole word against the original query
+        at character level: '*' is any sequence, '_' any one character and a
+        backslash makes the next character literal."""
+        parts: list[str] = []
+        escaped = False
+        for ch in self.original_query or "":
+            if escaped:
+                parts.append(re.escape(ch))
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == "*":
+                parts.append(".*")
+            elif ch == "_":
+                parts.append(".")
+            else:
+                parts.append(re.escape(ch))
+        flags = re.DOTALL | (re.IGNORECASE if self._case_insensitive else 0)
+        return re.compile("".join(parts), flags).fullmatch
 
     def _is_scan_query(self, query) -> bool:
         """Return whether the query contains a wildcard character."""
@@ -319,5 +353,12 @@ class QueryBuilder:
         self.query["end_letter"] = end_letter
         self.query["start_at_end"] = start_at_end
         self.query["start_at_zero"] = start_at_zero
+        # The word must begin with the prefix_end (e.g. '_B*': exactly one letter before B)
+        self.query["prefix_end_anchored"] = (
+            prefix_end is not None
+            and prefix_queries is None
+            and start_letters is None
+            and query[0] != alpha.WILDCARD
+        )
         self.query["type"] = self.TYPE_SCAN
         self.query["original_query"] = ""

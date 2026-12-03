@@ -135,11 +135,22 @@ class Scanner:
         query: Prepared query for scanning the trie.
     """
 
-    def __init__(self, qb_instance, search_instance):
+    def __init__(self, qb_instance, search_instance, word_filter=None, seen_word_ends=None):
+        """
+        word_filter: optional function word -> bool; words it rejects are skipped.
+            The scan works on bytes, so it can report words where a letter matched
+            a byte inside a multibyte character; the filter removes those.
+        seen_word_ends: optional set shared between scans of the same search,
+            so a word is reported only once.
+        """
         self.mmap = search_instance.mmap
         self.search = search_instance
         self.query = qb_instance.query
         self.case_insensitive = qb_instance.case_insensitive
+        self._word_filter = word_filter
+        self._seen_word_ends: set[int] = (
+            seen_word_ends if seen_word_ends is not None else set()
+        )
 
     def search_completed(self) -> bool:
         """Check if the search is completed."""
@@ -152,8 +163,16 @@ class Scanner:
         Returns:
             The result of adding the item to the search results.
         """
+        end_index = item[-1]["chr_index"]
+        # A word can be reached once per occurrence of the scanned letters
+        # (e.g. 'hello' twice for '*l*'); its end index identifies it uniquely.
+        if end_index in self._seen_word_ends:
+            return None
+        self._seen_word_ends.add(end_index)
         word = alpha.convert_bytes_to_str([chr_info["key"] for chr_info in item])
-        value = self.mmap.get_result(item[-1]["chr_index"])
+        if self._word_filter is not None and not self._word_filter(word):
+            return None
+        value = self.mmap.get_result(end_index)
         return self.search.add_result({word: value})
 
     def _find_next_index(self, start_index: int, letter: int) -> int:
@@ -195,6 +214,8 @@ class Scanner:
 
         chr_index: int = -1
         is_done: bool = False
+        # The root's children come first in the level-ordered trie: [0, root_end)
+        root_end: int = self.mmap.calculate_select(1)[1]
         while not is_done:
             # 0: we find the next index of the start letter in the trie
             if scan_node.start_at_zero:
@@ -203,6 +224,10 @@ class Scanner:
             chr_index = self._find_next_index(next_index, start_letter)
 
             if chr_index < 0:
+                break
+            if scan_node.start_at_zero and chr_index >= root_end:
+                # The word must start with this letter, but it is not one of the
+                # root's children (it only occurs further into some words).
                 break
             next_index = chr_index + 1
             nr_hc = self.mmap.calculate_hc(chr_index)
@@ -237,7 +262,6 @@ class Scanner:
 
         if scan_node.prefix_end_len > 0:
             query = scan_node.query.get("prefix_end")
-            scan_node.query["prefix_end"] = None
             yield from self.traverse_prefix_end(scan_node, item, query)
             return
         yield from self._traverse_forward(scan_node, item)
@@ -386,11 +410,10 @@ class Scanner:
                 if len(i_word) < scan_node.prefix_end_len:
                     return False
                 if (
-                    scan_node.prefix_len == 0
-                    and scan_node.start_letters_len == 0
-                    and scan_node.start_at_zero is True
+                    scan_node.query.get("prefix_end_anchored")
                     and len(i_word) > scan_node.prefix_end_len
                 ):
+                    # e.g. '_B*': only prefix_end_len letters may come before B
                     return False
                 for c in range(1, scan_node.prefix_end_len + 1):
                     if scan_node.prefix_end()[-c] == alpha.UNDERSCORE:

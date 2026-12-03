@@ -44,60 +44,76 @@ class Lookup:
         - replace a letter
         """
 
-        for i in range(len(query) + 1):
+        # Edit whole characters, not bytes: a multibyte character is its length
+        # prefix (2-4) followed by that many bytes.
+        chars: list[list[int]] = []
+        i = 0
+        while i < len(query):
+            size = 1 + query[i] if 2 <= query[i] <= 4 else 1
+            chars.append(query[i : i + size])
+            i += size
+
+        def lookup(new_chars: list[list[int]]):
+            return self._lookup(self._flatten_list(new_chars), s_index=1)
+
+        for i in range(len(chars) + 1):
             # add letter between every letter in the word
             # beginning and end as well
-            new_word = query[:]
-            new_word.insert(i, alpha.UNDERSCORE)
-            yield from self._lookup(new_word, s_index=1)
+            yield from lookup(chars[:i] + [[alpha.UNDERSCORE]] + chars[i:])
 
-        # replace the letter at position n with i_letter
-        for n in range(len(query)):
-            new_word = query[:]
-            new_word[n] = alpha.UNDERSCORE
-            yield from self._lookup(new_word, s_index=1)
+        # replace the letter at position n with any letter
+        for n in range(len(chars)):
+            yield from lookup(chars[:n] + [[alpha.UNDERSCORE]] + chars[n + 1 :])
 
         # remove the letter at position n
-        for n in range(len(query)) if len(query) > 1 else []:
-            new_word = query[:]
-            del new_word[n]
-            yield from self._lookup(new_word, s_index=1)
+        for n in range(len(chars)) if len(chars) > 1 else []:
+            yield from lookup(chars[:n] + chars[n + 1 :])
 
     def _wildcard_search(self) -> Iterator[dict[str, list[str]]]:
-        min_length = (
-            self._min_word_length - 1
-        )  # subtract 1 to save calculation time in wildcard search
-        max_length = self._max_word_length
         return self._wildcard_find(
-            min_length, max_length, s_index=1, start=0, accumulated=[]
+            self._min_word_length, self._max_word_length, s_index=1, chars=0, accumulated=[]
         )
 
     def _wildcard_find(
         self,
-        min_length: int,
-        max_length: int,
+        min_chars: int,
+        max_chars: int,
         s_index: int,
-        start: int = 0,
+        chars: int = 0,
         accumulated: list[int] = None,
+        pending: int = 0,
     ) -> Iterator[dict[str, list[str]]]:
-        """Search for a word in the trie using pure wildcard (*)"""
+        """Search for words using only wildcards ('*' and '_').
 
+        Lengths are counted in characters, not bytes: `chars` is the number of
+        complete characters before this trie level and `pending` the number of
+        bytes still missing from a multibyte character in progress.
+        max_chars == 0 means no upper limit.
+        """
         next_query = accumulated[:] if accumulated else []
-
-        if start >= max_length and max_length > 0:
-            # If the current length exceeds the maximum allowed length, stop the search.
-            return
-
-        # Determine if we should check for end-of-word at this position.
-        check_if_eow: bool = min_length < 0 or start >= min_length
-
         s_start, s_end = self.mmap.calculate_select(s_index)
 
         for idx, i_letter in enumerate(self.mmap.get_trie_range(s_start, s_end)):
+            if pending == 0 and 2 <= i_letter <= 4:
+                # length prefix: the character is complete after i_letter more bytes
+                new_chars, new_pending = chars, i_letter
+            elif pending > 0:
+                new_chars = chars + 1 if pending == 1 else chars
+                new_pending = pending - 1
+            else:
+                new_chars, new_pending = chars + 1, 0
+
+            if max_chars and new_chars > max_chars:
+                continue
+
             if i_letter in (alpha.UNDERSCORE, alpha.WILDCARD):
                 i_letter *= -1
 
-            if check_if_eow and self.mmap.is_end_of_word(s_start + idx):
+            if (
+                new_pending == 0
+                and new_chars >= min_chars
+                and self.mmap.is_end_of_word(s_start + idx)
+            ):
                 res = self._search.add_result(
                     {
                         self._query_to_string(
@@ -110,14 +126,17 @@ class Lookup:
             if self._search.search_completed():
                 return
 
+            if max_chars and new_chars == max_chars and new_pending == 0:
+                continue  # no room for more characters
             nr_hc = self.mmap.calculate_hc(s_start + idx)
             if nr_hc > 0:
                 yield from self._wildcard_find(
-                    min_length,
-                    max_length,
+                    min_chars,
+                    max_chars,
                     s_index=nr_hc + 1,
-                    start=start + 1,
+                    chars=new_chars,
                     accumulated=next_query + [i_letter],
+                    pending=new_pending,
                 )
 
     def _flatten_list(self, query: list[list[int]]) -> list[int]:
@@ -163,7 +182,6 @@ class Lookup:
                     mb_query[start] = mbs
                     # flatten the multibyte query:
                     mb_query = self._flatten_list(mb_query)
-                    self._all_mb_queries.append(mb_query)
                     yield from self._lookup(mb_query, s_index, start)
 
                 continue
@@ -209,48 +227,91 @@ class Lookup:
             results.extend(result)
         return results
 
+    def _multibyte_paths(
+        self, prefix_index: int, nr_bytes: int
+    ) -> Iterator[tuple[list[int], int]]:
+        """Yield (bytes, trie index of the last byte) for every complete multibyte
+        character in the trie whose length-prefix byte is at prefix_index."""
+
+        def walk(index: int, remaining: int, acc: list[int]):
+            if remaining == 0:
+                yield acc, index
+                return
+            nr_hc = self.mmap.calculate_hc(index)
+            if nr_hc == 0:
+                return
+            s_start, s_end = self.mmap.calculate_select(nr_hc + 1)
+            for i, byte in enumerate(self.mmap.get_trie_range(s_start, s_end)):
+                yield from walk(s_start + i, remaining - 1, acc + [byte])
+
+        yield from walk(prefix_index, nr_bytes, [])
+
     def _case_insensitive_search(
         self,
         query,
         s_index: int = 1,
         start: int = 0,
-        accumulated_word: list[int] = [],
+        accumulated_word: list[int] | None = None,
+        exact_until: int = 0,
     ) -> Iterator[dict[str, list[str]] | dict[str, int]]:
-
+        """Case insensitive lookup. exact_until is the query position up to which
+        bytes belong to a multibyte character and must match exactly."""
+        accumulated_word = accumulated_word or []
         s_start, s_end = self.mmap.calculate_select(s_index)
         chr_range = self.mmap.get_trie_range(s_start, s_end)
-        word_len = len(query) - 1
         i_letter = query[start]
-        i_letters: list[int] = [i_letter]
-        if i_letter == alpha.UNDERSCORE:
-            chr_indices = [i for i, _ in enumerate(chr_range)]
+        is_underscore = i_letter == alpha.UNDERSCORE and start >= exact_until
+        letter = abs(i_letter)  # escaped wildcards are stored negated in the query
+
+        if is_underscore:
+            candidates = None  # any character
+        elif start < exact_until:
+            candidates = {letter}  # byte inside a multibyte character: no case folding
         else:
-            if alpha.case_folding(i_letter) != i_letter:
-                i_letters.append(alpha.case_folding(i_letter))
-            chr_indices = [chr_range.index(i) for i in chr_range if i in i_letters]
+            candidates = {letter, alpha.case_folding(letter)}
+            if 2 <= letter <= 4:
+                # length prefix of a multibyte character: its bytes follow
+                exact_until = start + 1 + letter
 
-        for chr_index in chr_indices:
-            nr_hc = self.mmap.calculate_hc(s_start + chr_index)
-            if start == word_len:
-                if self.mmap.is_end_of_word(s_start + chr_index):
-                    result = self.mmap.get_result(s_start + chr_index)
-                    word = self._query_to_string(
-                        accumulated_word[:] + [chr_range[chr_index]]
+        for idx, chr_value in enumerate(chr_range):
+            if candidates is not None and chr_value not in candidates:
+                continue
+            if is_underscore and 2 <= chr_value <= 4:
+                # '_' matches a whole multibyte character, not just its prefix byte
+                for mb_bytes, last_index in self._multibyte_paths(
+                    s_start + idx, chr_value
+                ):
+                    yield from self._case_insensitive_continue(
+                        query,
+                        start,
+                        last_index,
+                        accumulated_word + [chr_value] + mb_bytes,
+                        exact_until,
                     )
-                    res = self._search.add_result({word: result})
-                    if res:
-                        yield res
-            if nr_hc == 0:
                 continue
-            if start >= word_len:
-                continue
-
-            yield from self._case_insensitive_search(
-                query,
-                nr_hc + 1,
-                start + 1,
-                accumulated_word[:] + [chr_range[chr_index]],
+            yield from self._case_insensitive_continue(
+                query, start, s_start + idx, accumulated_word + [chr_value], exact_until
             )
+
+    def _case_insensitive_continue(
+        self, query, start: int, trie_index: int, accumulated_word: list[int], exact_until: int
+    ) -> Iterator[dict[str, list[str]] | dict[str, int]]:
+        """Report a match at the end of the query, otherwise descend to the children."""
+        if start == len(query) - 1:
+            if self.mmap.is_end_of_word(trie_index):
+                result = self.mmap.get_result(trie_index)
+                res = self._search.add_result(
+                    {self._query_to_string(accumulated_word): result}
+                )
+                if res:
+                    yield res
+            return
+        nr_hc = self.mmap.calculate_hc(trie_index)
+        if nr_hc == 0:
+            return
+        yield from self._case_insensitive_search(
+            query, nr_hc + 1, start + 1, accumulated_word, exact_until
+        )
 
     def _lookup(
         self, query: list[int], s_index: int, start: int = 0

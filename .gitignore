@@ -22,8 +22,9 @@ drasl/
 frozen_data/
 input_files/
 fil-result/
-tests/
 
 
 trie.conf
 
+.hypothesis/
+.pytest_cache/

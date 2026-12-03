@@ -210,6 +210,12 @@ class Mapping:
         start_select: int = sum_ones_wanted
         end_select: int = sum_ones_wanted + 1
 
+        nr_letters: int = self._trie.end - self._trie.start
+        sb_len: int = self._s_superblocks.end - self._s_superblocks.start
+        if superblock_start * 4 > sb_len:
+            # past the last superblock: no such group, return an empty range
+            return [nr_letters, nr_letters]
+
         if superblock_start > 0:
             start_index = (
                 int.from_bytes(
@@ -233,19 +239,19 @@ class Mapping:
             res_start_index = start_index - 1
 
         value: int = 0
-        end_byte: int = start_byte
-        max_end_index: int = self._s_bits.end - self._s_bits.start
+        s_bits_len: int = self._s_bits.end - self._s_bits.start
+        # The select array marks the start of each group of siblings, but there is
+        # no "1" bit after the last group. Its end is the end of the trie
+        # (nr_letters), which is used as a virtual closing "1" bit when the select
+        # bits run out.
 
-        while total_sum < end_select:
+        while start_byte < s_bits_len:
+            # read 16 bytes at a time, to reduce the number of calls to section_slice
+            end_byte = min(start_byte + 16, s_bits_len)
+            chunk = self.section_slice(self._s_bits, start_byte, end_byte)
             start_byte = end_byte
-            start_byte = (
-                max_end_index - 1 if start_byte > max_end_index - 1 else start_byte
-            )
-            # read 16 bytes at a time, to reduce the number of calls to section_slice, if possible
-            end_byte = start_byte + 16
-            end_byte = min(end_byte, max_end_index)
 
-            for value in self.section_slice(self._s_bits, start_byte, end_byte):
+            for value in chunk:
                 bit_count = value.bit_count()
                 if not value or r_start == 7 and total_sum + bit_count < start_select:
                     total_sum += bit_count
@@ -261,6 +267,12 @@ class Mapping:
                             return [res_start_index, loop_index]
                     loop_index += 1
                 r_start = 7
+
+        # Ran out of select bits: the wanted group is the last one (or does not
+        # exist, which gives an empty range at the end of the trie).
+        if res_start_index is None or res_start_index > nr_letters:
+            res_start_index = nr_letters
+        return [res_start_index, nr_letters]
 
     def calculate_select_from_index(self, target_index: int) -> int:
         """Calculate the hc index from the given start bit sum."""
@@ -308,25 +320,48 @@ class Mapping:
                 }
 
     def calculate_chr_from_hc(self, hc_index: int) -> int:
-        """Calculate the character index from the given hc index."""
-        byte_len = self._bw_byte_size
-        s_index = max((hc_index // (byte_len * 8) - 1) * byte_len, 0)
-        chr_index = int.from_bytes(
-            self.section_slice(self._hc_to_chr, s_index, s_index + byte_len),
-            byteorder="big",
-        )
+        """Return the character index of the hc_index-th "1" bit in hc_bits
+        (select on the hc array), i.e. the index where calculate_hc() == hc_index.
+        Returns -1 if there is no such bit.
+        """
+        if hc_index <= 0:
+            return -1
 
-        add: int = 1
-        while True:
-            hc = self.calculate_hc(chr_index)
-            if hc == hc_index:
-                break
-            if hc < hc_index and hc > 0:
-                add = (hc_index - hc) // 2 if hc_index - hc > 9 else 4
-            elif hc > hc_index:
-                add = -1
-            chr_index += add
-        return chr_index
+        # Superblock entry k-1 holds the number of "1" bits in [0, k * bits_in_superblock).
+        # Binary search for the last superblock boundary with fewer ones than wanted.
+        nr_superblocks = (self._hc_super_blocks.end - self._hc_super_blocks.start) // 4
+
+        def ones_before(k: int) -> int:
+            if k == 0:
+                return 0
+            return int.from_bytes(
+                self.section_slice(self._hc_super_blocks, (k - 1) * 4, k * 4),
+                byteorder="big",
+                signed=False,
+            )
+
+        lo, hi = 0, nr_superblocks
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if ones_before(mid) < hc_index:
+                lo = mid
+            else:
+                hi = mid - 1
+
+        bitsum = ones_before(lo)
+        index = lo * self.bits_in_superblock
+        for value in self.section_slice(self._hc_bits, index // 8):
+            if not value or bitsum + value.bit_count() < hc_index:
+                bitsum += value.bit_count()
+                index += 8
+                continue
+            for i in range(7, -1, -1):
+                if value & (1 << i):
+                    bitsum += 1
+                    if bitsum == hc_index:
+                        return index
+                index += 1
+        return -1
 
     def calculate_hc(self, end_request_index: int) -> int:
         """what is the total number of "1" bits in hc_bits from 0 to end_request_index?

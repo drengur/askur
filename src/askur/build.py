@@ -111,6 +111,7 @@ class Trie:
         self.index_byte_len: int = 0
         self.total_words: int = 0
         self._bw_byte_size: int = 0  # the byte size used for storing  index values when travesing backwards through the trie
+        self._keys_only: bool = False  # True when the input has keys but no values
 
         # The alphabet used in the trie.
         self.alphabet = A()
@@ -429,6 +430,7 @@ class Trie:
                     continue
                 if nr_cols == 0:
                     nr_cols = line.count(self.field_separator) + 1
+                    self._keys_only = nr_cols == 1
 
                 key, value = self.split_line(line.strip())
                 if nr_cols == 2 and value == "" or nr_cols == 1 and value != "":
@@ -590,8 +592,10 @@ class Trie:
         # and do calculations on the data_values
         data_values = tuple(data_values)
 
-        if len(data_values) == 1:
-            return 4  # if there is only one short text, we can use 4 bytes to store the index value
+        if self._keys_only:
+            # Input without a value column: every key has the placeholder value "1",
+            # so no values are stored (lookups return an empty value list).
+            return 4
 
         # total length of all short texts
         total_short_len: int = sum(len(value) for value in data_values)
