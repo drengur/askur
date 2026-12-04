@@ -2,9 +2,7 @@ import argparse
 import os
 import sys
 from typing import Any
-from askur.config import Config
-
-Config()  # Initialize the global CONFIG variable
+from askur.config import Config, data_folder as _data_folder
 
 
 def collections(sort_by: str = "name", descending: bool = False) -> list[dict]:
@@ -19,7 +17,7 @@ def collections(sort_by: str = "name", descending: bool = False) -> list[dict]:
     }
     sort_by = sort_columns.get(sort_by.lower(), "name")
     rows: list[dict[str, Any]] = []
-    data_folder = os.environ["ASKUR_DATA_FOLDER"]
+    data_folder = _data_folder()
     total_size: int = 0
 
     if not os.path.exists(data_folder):
@@ -242,7 +240,7 @@ def remove_collection(collection_name: str = None) -> None:
             print("Please provide a collection name to remove.")
             return
         collection_name = sys.argv[1]
-    data_folder = os.environ["ASKUR_DATA_FOLDER"]
+    data_folder = _data_folder()
     file_name = os.path.join(data_folder, collection_name, "data.bin")
     if os.path.exists(file_name):
         file_size = os.path.getsize(file_name)
@@ -268,7 +266,7 @@ def rename_collection(old_name: str = None, new_name: str = None) -> None:
         old_name = args.old_name
         new_name = args.new_name
 
-    data_folder = os.environ["ASKUR_DATA_FOLDER"]
+    data_folder = _data_folder()
     old_path = os.path.join(data_folder, old_name)
     new_path = os.path.join(data_folder, new_name)
     if os.path.exists(old_path) and not os.path.exists(new_path):

@@ -1,11 +1,30 @@
 """
 Using environment var tables for configuration settingsfor data folder path.
 To override the default path, set the ASKUR_DATA_FOLDER environment variable
-to your desired path before importing this module.
+to your desired path before the first build or search (the config file
+is read lazily, on first use).
 """
 
 import os
+from functools import cache
 from pathlib import Path
+
+
+@cache
+def load_config() -> "Config":
+    """Load config.env into os.environ once, on first use.
+
+    Importing askur has no side effects; anything that needs a setting
+    calls this (or data_folder()) first. Environment variables that are
+    already set take precedence over the file.
+    """
+    return Config()
+
+
+def data_folder() -> str:
+    """The folder where collections are stored (ASKUR_DATA_FOLDER)."""
+    load_config()
+    return os.environ["ASKUR_DATA_FOLDER"]
 
 
 class Config:
@@ -79,6 +98,31 @@ class Config:
                 self.env_variables[key] = os.environ[key] = os.environ.get(
                     key, value or ""
                 )
+
+        self.add_missing_defaults()
+
+    def add_missing_defaults(self) -> None:
+        """Add settings introduced after the config file was created.
+
+        The file is only written with defaults when it is first created, so an
+        older file can lack newer keys. Missing keys get their default value
+        (unless set in the environment) and are appended to the file so they
+        show up there and can be edited.
+        """
+        missing = {
+            key: value
+            for key, value in self.defaults().items()
+            if key not in self.env_variables
+        }
+        if not missing:
+            return
+        for key, value in missing.items():
+            self.env_variables[key] = os.environ[key] = os.environ.get(key, value)
+        with open(self.config_env_file, "r+", encoding="utf-8") as f:
+            content = f.read()
+            if content and not content.endswith("\n"):
+                f.write("\n")
+            f.writelines(f"{key}={value}\n" for key, value in missing.items())
 
     def defaults(self) -> dict[str, str]:
         """Initialize environment variables."""

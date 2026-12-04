@@ -12,19 +12,11 @@ import argparse
 from pathlib import Path
 import math as m
 from dataclasses import dataclass
-from askur.config import Config
+from askur.config import load_config, data_folder as _data_folder
 from askur import alphabet
 from askur import watchdog
 from askur.map_infos import MapAddressInfo as ma
 
-# initialization of global variables
-# Config is initialized at the start of the build process and contains the configuration
-# for the build process, such as the alphabet and data folder.
-Config()  # Initialize the global CONFIG variable
-
-WD = watchdog.Watchdog(
-    threshold=int(os.environ.get("ASKUR_MEMORY_THRESHOLD", "60"))
-)  # Watchdog to monitor system memory usage during build process
 A: alphabet.Alphabet | None = alphabet.Alphabet
 
 
@@ -118,13 +110,14 @@ class Trie:
 
         # Set the method to be called when memory is low.
         # This method should handle the cleanup of build files or any other necessary actions before exiting.
-        WD.set_clear_build_method(self.remove_build_files)
+        # The watchdog only runs while make_frozen_data is building.
+        load_config()
+        self.wd = watchdog.Watchdog(
+            threshold=int(os.environ.get("ASKUR_MEMORY_THRESHOLD", "60"))
+        )
+        self.wd.set_clear_build_method(self.remove_build_files)
 
-        # Check for environment variable first, then fall back to config file
-        data_folder: str | None = os.environ.get("ASKUR_DATA_FOLDER")
-        if data_folder is None:
-            print("DATA_FOLDER environment variable is not set.")
-            sys.exit(1)
+        data_folder: str = _data_folder()
 
         if collection_name == "":
             print("Collection name is not set.")
@@ -191,7 +184,7 @@ class Trie:
         """
         res: int = 0
         try:
-            WD.start(
+            self.wd.start(
                 statusbar
             )  # Start the watchdog to monitor system memory usage during the build process
             data_values_gen: tuple[bytes] = self.make_trie(input_data)
@@ -206,7 +199,7 @@ class Trie:
             res = -1
             print(f"An error occurred during the build process: {e}")
         finally:
-            WD.stop()
+            self.wd.stop()
         return res
 
     def make_trie(self, input_data: str) -> tuple[bytes]:
@@ -230,8 +223,8 @@ class Trie:
             self._add(key, index, root)
             self.total_words += 1
 
-        WD.clear_label()
-        WD.print_label(" Writing to disk...")
+        self.wd.clear_label()
+        self.wd.print_label(" Writing to disk...")
         self.level_order_tree([root])
 
         # return tuple-generator(data_values) to save memory, instead of creating a list of all data values in memory
@@ -257,7 +250,7 @@ class Trie:
         """
         with io.open(self.trie_file.with_suffix(".alphabet"), "wb") as f:
             f.write(bytearray(self.alphabet.get_used_sorted))
-        WD.clear_label()
+        self.wd.clear_label()
 
         bytes_per_info: int = 4
         # initialize data_file with all the info cells
@@ -444,7 +437,7 @@ class Trie:
                     )
                     sys.exit(1)
                 if line_count > 0 and line_nr % 1000 == 0:
-                    WD.print_label(
+                    self.wd.print_label(
                         f"  {line_nr / line_count * 100:.1f}% of lines processed"
                     )
 

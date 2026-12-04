@@ -1,6 +1,8 @@
 import os
 import sys
 
+from askur.config import load_config
+
 
 class Alphabet:
     """
@@ -20,13 +22,19 @@ class Alphabet:
     UNIT_SEPARATOR = b"\x1f"  # int = 31, unit separator between results for multiple results in the lookup result (short_text)
 
     def __init__(self) -> None:
-        if os.getenv("ASKUR_ALPHABET") is None:
-            raise EnvironmentError("ALPHABET environment variable is not set.")
-
-        self._alphabet: dict[int, int] = {
-            ord(c): n for n, c in enumerate(os.getenv("ASKUR_ALPHABET"))
-        }
+        self._alphabet_map: dict[int, int] | None = None  # loaded on first use
         self._used_alphabet: list[int] = []
+
+    @property
+    def _alphabet(self) -> dict[int, int]:
+        """Sort order from ASKUR_ALPHABET, read the first time it is needed."""
+        if self._alphabet_map is None:
+            load_config()
+            order = os.getenv("ASKUR_ALPHABET")
+            if order is None:
+                raise EnvironmentError("ASKUR_ALPHABET environment variable is not set.")
+            self._alphabet_map = {ord(c): n for n, c in enumerate(order)}
+        return self._alphabet_map
 
     @property
     def alphabet(self) -> dict[int, int]:

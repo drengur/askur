@@ -93,3 +93,23 @@ def test_calculate_select_last_group_ends_at_trie_end(tmp_path, letters):
         for missing in range(2, 20):  # groups that don't exist give an empty range
             start, end = m.calculate_select(missing)
             assert start == end == n
+
+
+def test_old_config_file_gets_missing_defaults(tmp_path, monkeypatch):
+    # a config.env written before ASKUR_MEMORY_THRESHOLD existed
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("ASKUR_MEMORY_THRESHOLD", raising=False)
+    env_file = tmp_path / ".config" / "askur" / "config.env"
+    env_file.parent.mkdir(parents=True)
+    env_file.write_text("ASKUR_ALPHABET=ab\nASKUR_DATA_FOLDER=/tmp/x")  # no trailing newline
+
+    listed = Config().list_variables()
+
+    assert "ASKUR_MEMORY_THRESHOLD: 60" in listed
+    assert env_file.read_text().splitlines() == [
+        "ASKUR_ALPHABET=ab",
+        "ASKUR_DATA_FOLDER=/tmp/x",
+        "ASKUR_MEMORY_THRESHOLD=60",
+    ]
+    Config()  # loading again doesn't append a second copy
+    assert env_file.read_text().count("ASKUR_MEMORY_THRESHOLD") == 1

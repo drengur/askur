@@ -3,10 +3,9 @@ import mmap
 from pathlib import Path
 from dataclasses import dataclass
 from askur.alphabet import Alphabet
-from askur.config import Config
+from askur.config import data_folder as _data_folder
 from askur.map_infos import MapAddressInfo as ma
 
-Config()  # Initialize the global CONFIG variable
 A = Alphabet()
 
 
@@ -85,11 +84,7 @@ class Mapping:
         )
 
     def _load_files(self):
-        # Check for environment variable first, then fall back to config file
-        data_folder = os.environ.get("ASKUR_DATA_FOLDER")
-        assert data_folder is not None, (
-            "ASKUR_DATA_FOLDER environment variable is not set. Please update config.py."
-        )
+        data_folder = _data_folder()
 
         frozen_folder = Path(data_folder) / self.collection
         assert frozen_folder.exists(), (

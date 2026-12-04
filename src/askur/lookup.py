@@ -1,8 +1,6 @@
 from typing import Iterator
-from askur.config import Config
 from askur.alphabet import Alphabet
 
-Config()  # Initialize the global CONFIG variable
 alpha = Alphabet()
 
 

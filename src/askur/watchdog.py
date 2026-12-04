@@ -10,10 +10,9 @@ class Watchdog:
         self.interval: int = interval
         self.thread: threading.Thread | None = None
         self._text_label: str = ""
-        self.running: bool = True
+        self.running: bool = False
         self.print_statusbar = False
         self.clear_build: object = None  # Placeholder for the collection name
-        self.start()
 
     def monitor_system_memory(self):
         while self.running:
