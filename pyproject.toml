@@ -51,10 +51,6 @@ askur-list_config = "askur.__init__:list_configuration"
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
-# Exclude files from distribution
-[tool.setuptools.exclude-package-data]
-askur = [ "tests/*","drasl/*" ]
-
 [dependency-groups]
 dev = [
     "hypothesis>=6.168.5",

@@ -1,36 +1,4 @@
-include README.md
-include LICENSE
-include pyproject.toml
-include setup.py
-
-# Include source files
-recursive-include src/askur *.py
-recursive-include src/askur *.pyx
-recursive-include src/askur *.conf
-
-# Include data files if they exist (but not everything)
-recursive-include data *.bin
-recursive-include data *.alphabet
-recursive-include data trie
-
-# Exclude unwanted files
-global-exclude *.pyc
-global-exclude *.pyo
-global-exclude *.so
-global-exclude __pycache__
-global-exclude .DS_Store
-global-exclude *.egg-info
-global-exclude .git*
-global-exclude .venv*
-global-exclude testing.py
-global-exclude test_*.py
-global-exclude *_test.py
-global-exclude tests/*
-global-exclude wheelhouse/*
-global-exclude build/*
-global-exclude dist/*
-global-exclude fil-result/*
-global-exclude *.cpp
-exclude setup.py.bak
-exclude SO.txt
-exclude developement.md
+# setuptools already puts the package sources, README.md, LICENSE and
+# pyproject.toml in the sdist. It would also add tests/test_*.py but not
+# tests/conftest.py, giving a suite that can't run, so leave tests out.
+prune tests
