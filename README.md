@@ -32,7 +32,7 @@ uv pip install .
 ```bash
 git clone https://github.com/drengur/askur.git
 cd askur
-uv pip install -e ".[dev]"
+uv sync    # installs askur (editable) plus the dev dependency group
 
 # building package
 uv build
@@ -47,7 +47,7 @@ uv run pytest            # installs the dev dependency group (pytest, hypothesis
 uv run pytest -k search  # run a subset
 ```
 The tests use a temporary data folder and config, so your own collections are not touched.
-Known bugs are marked `xfail` with the reason given; when a fix makes one pass, the strict ones fail as a reminder to remove the marker.
+See [DISTRIBUTION.md](DISTRIBUTION.md) for building, CI and releasing.
 
 ## Quick Start
 

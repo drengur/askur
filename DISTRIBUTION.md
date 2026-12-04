@@ -2,266 +2,169 @@
 
 ## Overview
 
-This guide explains how to build and distribute the Askur package across multiple platforms using modern Python packaging tools. The build system uses `cibuildwheel` to create wheels for Linux, macOS, and Windows with compiled Cython extensions.
+Askur is a pure Python package. It has no compiled extensions and one runtime
+dependency (`psutil`), so a build produces just two files that work on every
+platform and Python version Askur supports (3.10+):
 
-## Understanding Python Package Distribution
+| File | What it is |
+| --- | --- |
+| `askur-<version>-py3-none-any.whl` | Wheel: installs by copying files, no build step |
+| `askur-<version>.tar.gz` | Source distribution (sdist): the source plus packaging metadata |
 
-### What Are Wheels?
-- **Wheels** (`.whl` files) are pre-compiled binary distributions
-- They contain compiled C extensions, so users don't need compilers
-- Platform-specific (e.g., `askur-0.1.0-cp310-cp310-linux_x86_64.whl`)
-- Much faster to install than source distributions
+You don't need cibuildwheel, compilers or per-platform wheels. (An earlier version had a Cython
+extension; it and its `setup.py` have been removed.)
 
-### What Are Source Distributions (sdist)?
-- **Source distributions** (`.tar.gz` files) contain raw source code
-- Users must compile C extensions during installation
-- Platform-independent but require compilers on user machines
-- Slower to install but work as fallback
+## Project Layout
 
-## Build System Architecture
-
-### Core Components
-
-1. **pyproject.toml**: Modern Python packaging configuration
-2. **setup.py**: Handles Cython compilation with platform-specific optimizations
-3. **cibuildwheel**: Creates wheels for multiple platforms automatically
-4. **GitHub Actions**: Automates building and uploading to PyPI
-
-### File Structure
 ```
 askur/
-├── pyproject.toml          # Main packaging configuration
-├── setup.py                # Cython compilation setup
-├── MANIFEST.in             # Controls which files are included/excluded
-├── .github/workflows/      # Automated build scripts
-│   └── build-wheels.yml    # GitHub Actions workflow
-├── src/askur/              # Source code
-│   ├── filemapping.pyx     # Cython extension (gets compiled)
-│   └── testing.py          # Excluded from distribution
-└── wheelhouse/             # Local build output directory
+├── pyproject.toml            # metadata, dependencies, entry points, build backend, pytest config
+├── uv.lock                   # locked dependency versions (used by CI with --locked)
+├── MANIFEST.in               # extra files to include in / exclude from the sdist
+├── src/askur/                # the package (everything here ships in the wheel)
+├── tests/                    # pytest suite (not shipped)
+└── .github/workflows/
+    └── tests.yml             # runs the test suite on push to main and on pull requests
 ```
 
-## Platform-Specific Compilation
-
-### Linux (manylinux)
-- Uses Docker containers with older glibc for compatibility
-- Builds for `x86_64` and `aarch64` (ARM64) architectures
-- Compiler flags: `-O3 -ffast-math -funroll-loops -mtune=native`
-
-### macOS (Universal Wheels)
-- Builds for both Intel (`x86_64`) and Apple Silicon (`arm64`)
-- Uses `mtune=native` instead of `march=native` for compatibility
-- Minimum deployment target: macOS 10.14
-
-### Windows
-- Uses MSVC compiler with `/O2 /fp:fast` optimization
-- Builds for 64-bit AMD64 architecture only
-- Automatically handles Windows-specific compilation differences
-
-## Local Development Workflow
-
-### 1. Set Up Development Environment
-```bash
-# Create virtual environment
-python -m venv .venv
-source .venv/bin/activate  # On Windows: .venv\Scripts\activate
-
-# Install development dependencies
-pip install cython build cibuildwheel twine
-```
-
-### 2. Local Testing Build
-```bash
-# Quick local build for current platform
-python -m build
-
-# Test cross-platform build (Linux only)
-./build_local.sh
-```
-
-### 3. Install and Test Locally
-```bash
-# Install from built wheel
-pip install dist/*.whl --force-reinstall
-
-# Test the installation
-python -c "import askur; print('Success!')"
-askur-search --help
-```
-
-## Cross-Platform Building with CIBuildWheel
-
-### Local Multi-Platform Build
-```bash
-# Install cibuildwheel
-pip install cibuildwheel
-
-# Build for current platform
-python -m cibuildwheel --platform auto
-
-# Build for specific platform (if supported)
-python -m cibuildwheel --platform linux
-python -m cibuildwheel --platform macos
-python -m cibuildwheel --platform windows
-```
-
-### Configuration Options
-The build behavior is controlled by `[tool.cibuildwheel]` in `pyproject.toml`:
+The build backend is setuptools, declared in `pyproject.toml`:
 
 ```toml
-# Python versions to build for
-build = ["cp310-*", "cp311-*", "cp312-*", "cp313-*"]
-
-# Platforms to skip (32-bit, older Linux variants)
-skip = ["*-win32", "*-manylinux_i686", "*-musllinux*"]
-
-# Architecture support
-[tool.cibuildwheel.linux]
-archs = ["x86_64", "aarch64"]  # Intel and ARM64
-
-[tool.cibuildwheel.macos]
-archs = ["x86_64", "arm64"]    # Intel and Apple Silicon
-
-[tool.cibuildwheel.windows]
-archs = ["AMD64"]              # 64-bit Windows only
+[build-system]
+requires = ["setuptools>=77"]   # 77+ understands the SPDX `license = "MIT"` string
+build-backend = "setuptools.build_meta"
 ```
 
-## File Inclusion/Exclusion
+uv needs this table. Without it uv treats the project as a virtual project and never installs
+`askur`, so in a fresh environment `uv run pytest` fails with `No module named 'askur'`.
 
-### What Gets Included
-- All Python source files (`*.py`)
-- Cython source files (`*.pyx`) 
-- Configuration files (`*.conf`)
-- Essential data files (`*.bin`, `*.alphabet`, `trie`)
-- Documentation (`README.md`, `LICENSE`)
+## Development Setup
 
-### What Gets Excluded
-Files excluded via `MANIFEST.in` and `pyproject.toml`:
-- Test files (`testing.py`, `test_*.py`, `*_test.py`)
-- Build artifacts (`*.pyc`, `*.so`, `__pycache__`)
-- Development files (`setup.py.bak`, `developement.md`)
-- Version control (`.git*`)
-- Build directories (`build/`, `dist/`, `wheelhouse/`)
-
-### Excluding Files Example
-```toml
-# In pyproject.toml
-[tool.setuptools.exclude-package-data]
-askur = ["testing.py", "test_*.py", "*_test.py"]
-```
-
-```
-# In MANIFEST.in
-global-exclude testing.py
-global-exclude test_*.py
-global-exclude *_test.py
-exclude setup.py.bak
-```
-
-## Automated Building with GitHub Actions
-
-### Trigger Events
-The build workflow runs on:
-- **Push to main**: Builds and uploads to Test PyPI
-- **Pull requests**: Builds wheels for testing
-- **Releases**: Builds and uploads to production PyPI
-
-### Build Matrix
-Creates wheels for:
-- **Python versions**: 3.10, 3.11, 3.12, 3.13
-- **Operating systems**: Ubuntu (Linux), Windows, macOS
-- **Architectures**: x86_64, aarch64 (Linux), arm64 (macOS), AMD64 (Windows)
-
-### Artifacts
-Each build creates:
-- **Wheels**: Platform-specific binary distributions
-- **Source distribution**: Platform-independent source code
-- **Test results**: Import and basic functionality tests
-
-## Publishing to PyPI
-
-### Prerequisites
-1. **PyPI Account**: Register at [pypi.org](https://pypi.org)
-2. **API Tokens**: Create tokens for main and test PyPI
-3. **GitHub Secrets**: Add tokens to repository secrets
-   - `PYPI_API_TOKEN`: For production PyPI
-   - `TEST_PYPI_API_TOKEN`: For test PyPI
-
-### Manual Upload Process
 ```bash
-# Build all distributions
-python -m build
-python -m cibuildwheel
-
-# Check the packages
-twine check dist/* wheelhouse/*
-
-# Upload to Test PyPI first
-twine upload --repository testpypi dist/* wheelhouse/*
-
-# Test installation from Test PyPI
-pip install --index-url https://test.pypi.org/simple/ askur
-
-# Upload to production PyPI
-twine upload dist/* wheelhouse/*
+git clone https://github.com/drengur/askur.git
+cd askur
+uv sync              # creates .venv, installs askur (editable) and the dev dependency group
+uv run pytest        # 199 tests, about 10 seconds
 ```
 
-### Automated Upload
-- **Test PyPI**: Automatic on every push to main branch
-- **Production PyPI**: Automatic on GitHub releases
+Hypothesis property tests run 40 examples each by default. For a deeper run before a release:
 
-## Version Management
+```bash
+HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_properties.py
+```
 
-### Update Version
-1. Edit version in `pyproject.toml`:
-   ```toml
-   version = "0.2.0"
-   ```
+## Building
 
-2. Create and push a git tag:
+```bash
+uv build                       # writes dist/askur-<version>.tar.gz and dist/askur-<version>-py3-none-any.whl
+uvx twine check dist/*         # optional: validate metadata and README rendering
+```
+
+`uv build` first builds the sdist, then builds the wheel *from the sdist*, so a file missing from the
+sdist causes a build failure rather than a broken release.
+
+### What gets included
+
+- **Wheel:** `src/askur/*.py`, the license, and metadata including the console scripts
+  (`askur-search`, `askur-build`, `askur-get_id`, `askur-remove`, `askur-rename`,
+  `askur-list_collections`, `askur-list_config`).
+- **sdist:** the same source plus `README.md`, `LICENSE`, `pyproject.toml` and `MANIFEST.in`.
+- **Never included:** `tests/`, data files, build output (`dist/`, `build/`), caches.
+
+To check what a build contains:
+
+```bash
+unzip -l dist/askur-*.whl
+tar tzf dist/askur-*.tar.gz
+```
+
+### Testing a build in a clean environment
+
+Install the wheel into a throwaway environment, not the project's `.venv`, so you test exactly what
+users will get:
+
+```bash
+uv venv /tmp/askur-check
+uv pip install --python /tmp/askur-check dist/askur-*.whl
+/tmp/askur-check/bin/python -c "import askur; print('ok')"
+/tmp/askur-check/bin/askur-search --help
+```
+
+Importing askur has no side effects. The config file (`~/.config/askur/config.env`) is created on
+first use, for example by a build, a search or `askur-list_config`, not on import.
+
+## Continuous Integration
+
+`.github/workflows/tests.yml` runs `uv sync --locked` and `uv run --locked pytest` on:
+
+- Ubuntu, Python 3.10, 3.11, 3.12, 3.13, 3.14
+- macOS, Python 3.14
+
+It runs on pushes to `main`, on pull requests, and manually from the Actions tab. `--locked` makes
+the run fail if `uv.lock` is out of date with `pyproject.toml`; run `uv lock` and commit the result.
+
+Windows is not tested in CI. The test suite's query timeouts use `SIGALRM`, which Windows lacks;
+the package itself is plain Python and is expected to work there.
+
+There is no build or publish workflow; releases are built and uploaded by hand (see below).
+
+## Releasing
+
+Askur is installed from GitHub (`uv pip install git+https://github.com/drengur/askur.git`) and is
+not yet published on PyPI. Steps for a release:
+
+1. Bump the version. `uv version` updates both `pyproject.toml` and `uv.lock`:
    ```bash
-   git tag v0.2.0
-   git push origin v0.2.0
+   uv version --bump patch        # or minor / major, or: uv version 0.3.0
    ```
+2. Make sure everything passes and builds:
+   ```bash
+   uv run pytest
+   rm -rf dist && uv build
+   ```
+3. Commit, tag and push:
+   ```bash
+   git commit -am "Release v$(uv version --short)"
+   git tag "v$(uv version --short)"
+   git push origin main --tags
+   ```
+4. Optionally create a GitHub release from the tag and attach the files in `dist/`.
 
-3. Create a GitHub release to trigger PyPI upload
+### Publishing to PyPI (when ready)
 
-## Troubleshooting Common Issues
+Create an API token on [pypi.org](https://pypi.org) (and on [test.pypi.org](https://test.pypi.org)
+for a trial run), then:
 
-### Compilation Errors
-- **Missing compiler**: Install build tools for your platform
-- **Architecture mismatch**: Use `mtune=native` instead of `march=native`
-- **Windows MSVC**: Install Visual Studio Build Tools
+```bash
+# Trial run on Test PyPI
+uv publish --publish-url https://test.pypi.org/legacy/ --token <test-pypi-token>
+uv pip install --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ askur
 
-### Import Errors
-- **Missing dependencies**: Check `dependencies` in `pyproject.toml`
-- **ABI compatibility**: Use manylinux wheels for broader Linux support
-- **Path issues**: Use environment variables for data folder configuration
+# Real release
+uv publish --token <pypi-token>      # or set UV_PUBLISH_TOKEN
+```
 
-### Distribution Issues
-- **Large package size**: Review included data files
-- **Missing files**: Check `MANIFEST.in` includes
-- **Unwanted files**: Add exclusions to `MANIFEST.in`
+PyPI never accepts the same version twice, so bump the version for every upload, including failed
+attempts on Test PyPI. To automate this later, use PyPI trusted publishing from a GitHub Actions
+workflow triggered by tags or releases (`uv publish --trusted-publishing always`), so no token needs
+to be stored.
 
-### PyPI Upload Issues
-- **Authentication**: Verify API tokens in GitHub secrets
-- **Duplicate version**: PyPI doesn't allow re-uploading same version
-- **Filename conflicts**: Ensure unique wheel names across platforms
+## Pre-release Checklist
 
-## Quality Assurance
+- [ ] `uv run pytest` passes, and CI is green on `main`
+- [ ] `HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_properties.py` passes
+- [ ] Version bumped with `uv version`, and `uv.lock` committed
+- [ ] `uv build` succeeds; wheel installs and imports in a clean environment
+- [ ] Console scripts run (`askur-search --help`, `askur-build --help`)
+- [ ] README reflects any changed behaviour or options
 
-### Pre-Release Checklist
-- [ ] All tests pass locally
-- [ ] Build succeeds on all platforms
-- [ ] Package installs cleanly in fresh environment
-- [ ] CLI commands work correctly
-- [ ] Import statements succeed
-- [ ] Documentation is up to date
+## Troubleshooting
 
-### Testing Strategy
-1. **Local testing**: Quick iteration on current platform
-2. **CI testing**: Comprehensive cross-platform validation
-3. **Test PyPI**: End-to-end distribution testing
-4. **Production PyPI**: Final release
-
-This build system ensures your Askur package works reliably across all major platforms while maintaining high performance through optimized compilation.
+- **`No module named 'askur'` under `uv run`:** the `[build-system]` table is missing from
+  `pyproject.toml` (see above), or the environment is stale; run `uv sync`.
+- **Old version shown after a version bump:** an earlier editable install is still in `.venv`;
+  `uv sync` reinstalls it.
+- **CI fails at `uv sync --locked`:** `uv.lock` doesn't match `pyproject.toml`; run `uv lock` and
+  commit `uv.lock`.
+- **File missing from a build:** files under `src/askur/` are picked up automatically; anything
+  else the sdist needs must be listed in `MANIFEST.in`.

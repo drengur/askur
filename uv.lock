@@ -9,7 +9,7 @@ resolution-markers = [
 [[package]]
 name = "askur"
 version = "0.2.14"
-source = { virtual = "." }
+source = { editable = "." }
 dependencies = [
     { name = "psutil" },
 ]
