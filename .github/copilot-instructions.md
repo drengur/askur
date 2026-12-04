@@ -1,132 +1,116 @@
 # Askur Project Instructions
 
 ## Overview
-Askur is a memory-mapped binary tree implementation for ultra-fast key-value lookup using LOUDS (Level-Order Unary Degree Sequence) trie representation. The core focus is performance-critical string search with wildcard support.
 
-## Architecture
+Askur is a pure Python library and CLI for fast key-value lookup. Each collection is a LOUDS
+(Level-Order Unary Degree Sequence) trie stored in one memory-mapped file, searched without
+loading it into memory. It supports exact, case-insensitive, wildcard (`*`, `_`) and fuzzy
+(Levenshtein distance 1) search. Python 3.10+, the only runtime dependency is `psutil`, and
+there are no compiled extensions.
 
-### Dual Implementation Strategy
-- **Python fallback**: `filemapping_py.py` - Pure Python implementation for development/debugging
-- **Cython optimized**: `filemapping.pyx` - Performance-critical production version
-- **Selection logic**: `search.py` imports from Cython first, falls back to Python
+## Layout
 
-### Binary Data Structure
-The trie is serialized into multiple binary files in `data/{collection}/`:
-- `trie` - LOUDS encoded trie structure  
-- `s_bits.bin` / `s_sb.bin` - Select bit arrays and superblocks
-- `hc_bits.bin` / `hc_sb.bin` - Head count bit arrays and superblocks
-- `eow_bits.bin` / `eow_sb.bin` - End-of-word markers and superblocks
-- `index_bits.bin` - Index mapping to short text
-- `short_text_bits.bin` - Actual string values
-- `trie.alphabet` - Character encoding mapping
-
-### Key Components
-
-#### Mapping Class (`filemapping_py.py` / `filemapping.pyx`)
-Core data structure interface using memory-mapped files for zero-copy access:
-```python
-mmap = Mapping("collection_name")  # Loads all binary files
+```
+src/askur/
+  __init__.py       # public helpers + CLI entry points: build_collection, collections, get_id,
+                    #   remove/rename_collection, list_collections, list_configuration
+  config.py         # load_config() / data_folder(): lazy, cached config loading
+  build.py          # Trie builder (input lines -> data.bin) and the askur-build CLI
+  search.py         # Search: public search API, sorting/limit/offset, the askur-search CLI
+  query_builder.py  # QueryBuilder: parses a query string, classifies it, builds matcher()
+  lookup.py         # Lookup: basic, case-insensitive, fuzzy, wildcard and id lookups
+  scan.py           # Scanner: mixed literal/wildcard queries, e.g. "h*l_o"
+  filemapping.py    # Mapping: mmap of data.bin, rank/select over the bit sections
+  map_infos.py      # MapAddressInfo: header cell numbers of each data.bin section
+  alphabet.py       # Alphabet: sort order and byte encoding of keys
+  watchdog.py       # memory watchdog; runs only while a collection is being built
+tests/              # pytest + Hypothesis suite
 ```
 
-#### Search Class (`search.py`)
-High-level search interface with wildcard support:
-- `*` - matches any sequence of characters
-- `_` - matches any single character  
-- `\` - escapes wildcards
-- Levenshtein distance search for fuzzy matching
-- Reversed index support for suffix searches
+## Data Format
 
-#### Trie Builder (`make_lookup.py`)
-Creates optimized binary representations from text input:
+A collection is a single file, `<ASKUR_DATA_FOLDER>/<collection>/data.bin`:
+
+- **Header**: 4-byte big-endian cells indexed by `MapAddressInfo`. The cell for a section holds
+  its start offset, and the next cell holds its end.
+- **Sections**: `TRIE` (one byte per trie edge, in level order), `SELECT`/`SELECT_SB`
+  (child-range bits plus superblocks), `HC`/`HC_SB` ("has children" bits plus superblocks),
+  `EOW`/`EOW_SB` (end-of-word bits plus superblocks), `INDEX_VALUE`/`INDEX_VALUE_LENGTH`
+  (offset and length of each value in short text), `SHORT_TEXT` (UTF-8 values; a key's multiple
+  values are joined by `\x1f`), and `ALPHABET`.
+- **Navigation**: `Mapping.calculate_select(n)` returns `[start, end)` of node `n`'s children in
+  `TRIE` (`calculate_select(1)` is the root's children). `calculate_hc` and
+  `calculate_chr_from_hc` are rank/select over the HC bits, and `is_end_of_word` /
+  `get_value_bits_sum` lead from a word end to its value. Superblocks hold cumulative 1-bit
+  counts, so rank/select doesn't scan from the start.
+
+### Key Encoding
+
+Keys are stored as bytes, from `Alphabet.convert_str_to_bytes`:
+
+- Characters in `ASKUR_ALPHABET` map to a single byte.
+- Other characters are a length byte (2, 3 or 4) followed by that many bytes, e.g.
+  `"日"` -> `[2, 0x65, 0xE5]` and `"💊"` -> `[3, 1, 244, 138]`.
+- Code that walks the trie must treat a multibyte character as one unit. Fuzzy edits, `_` and
+  case folding all work on whole characters, never on individual bytes.
+
+## Search Flow
+
+`Search.search(query)` creates a `QueryBuilder`, which sets `query_type`:
+
+- `basic`: no wildcards. `Lookup` does an exact, case-insensitive (`case_insensitive=True`) or
+  fuzzy (`fuzzy_match=True`) lookup.
+- `wildcard`: only `*` and `_` (e.g. `*`, `___`). `Lookup._wildcard_search` matches by length.
+- `scan`: literals mixed with wildcards. `Search._scan` runs `Scanner`. If the collection has
+  multibyte characters, it rescans with each `_` widened to every multibyte length in use.
+- `id`: `Search(..., id=n)` with an empty query returns the entry with that id.
+
+Scan results are filtered by `QueryBuilder.matcher()`, a character-level regex, so byte-level
+false positives never reach the caller. `\*`, `\_` and `\\` escape wildcards (escaped letters
+are stored negated in the byte query). Results are generators of `{key: [values]}`, or
+`{key: id}` in exists mode, sorted using the alphabet order.
+
+## Configuration
+
+- Settings come from `~/.config/askur/config.env` (Windows: `%LOCALAPPDATA%\askur\config.env`),
+  overridden by environment variables: `ASKUR_DATA_FOLDER`, `ASKUR_ALPHABET`,
+  `ASKUR_MEMORY_THRESHOLD`.
+- **Importing askur must have no side effects.** Don't call `Config()`, create files or start
+  threads at module level. Code that needs a setting calls `load_config()` or `data_folder()`.
+  `tests/test_imports.py` enforces this.
+- New settings go in `Config.defaults()`. They are appended automatically to existing config
+  files.
+
+## Commands
+
 ```bash
-python make_lookup.py -f input.txt -C collection_name
+uv sync                          # dev environment (installs askur editable + dev group)
+uv run pytest                    # full suite, ~10 s
+HYPOTHESIS_PROFILE=thorough uv run pytest tests/test_properties.py
+uv build                         # wheel + sdist into dist/
+
+askur-build -C <name> -f input.txt [-F ";"]     # or pipe input on stdin
+askur-search -c <name> -q "h*l_o" [-i] [-z] [-e] [-l N] [--offset N] [--asc|--desc] [--json|--list]
+askur-get_id -c <name> --id N
+askur-list_collections | askur-list_config | askur-rename -o OLD -n NEW | askur-remove <name>
 ```
 
-## Special Encoding
+Input to `askur-build` is one `key;value` per line (or keys only). Escape the separator in keys
+with `\`.
 
-### Multibyte Characters
-- ASCII 129: Indicates start of 4-byte UTF-8 character
-- ASCII 143: Indicates reversed search prefix  
-- Characters >255 are encoded as 5 bytes: [129, byte1, byte2, byte3, byte4]
+## Testing Conventions
 
-### Wildcard Processing
-Query preprocessing splits on `*` wildcards into:
-- `starts_with`: Characters before first `*`
-- `middle_parts`: Character sequences between `*` wildcards
-- `ends_with`: Characters after last `*`
+- `tests/conftest.py` sandboxes `HOME` and `ASKUR_DATA_FOLDER` before importing askur. Tests never
+  touch real collections.
+- Build collections with `conftest.build(lines, tmp_path)`. Run queries with
+  `conftest.search(...)`, which enforces a per-query timeout so a looping query fails instead of
+  hanging. Use `escape()` for literal keys that contain `*`, `_` or `\`.
+- Check search results against the independent references in `conftest` (`reference_match`,
+  `pattern_to_regex`) rather than hardcoding expected output. Add a Hypothesis property in
+  `tests/test_properties.py` for new query behaviour.
+- Every bug fix gets a regression test. Include multibyte keys (see `MB_KEYS` in
+  `tests/test_search.py`) when touching trie traversal.
+- CI (`.github/workflows/tests.yml`) runs on Ubuntu with Python 3.10–3.14 and on macOS with 3.14.
+  The timeouts use `SIGALRM`, so the suite doesn't run on Windows.
 
-## Development Workflows
-
-### Building Cython Extension
-```bash
-# From project root
-python setup.py.bak build_ext --inplace
-```
-
-### Creating Collections
-```bash
-# Input format: "word;value\n"
-python src/askur/make_lookup.py -f data.txt -C collection_name
-# Creates data/collection_name/ with all binary files
-```
-
-### Search Interface
-```bash
-# Command line
-python src/askur/search.py -c collection_name -w "query*with*wildcards"
-
-# Programmatic
-from askur.search import Search
-s = Search("collection_name", limit=100)
-results = s.search("pattern*")
-```
-
-## Performance Considerations
-
-### Memory Management
-- Uses `mmap` for zero-copy file access
-- Cython version uses `cdef` classes and typed variables
-- Buffer management in `make_lookup.py` processes data in 10KB chunks
-
-### Bit Operations
-Intensive bit manipulation for LOUDS operations:
-- `calculate_select()` - Find positions of 1-bits in select array
-- `calculate_hc()` - Count 1-bits in head count array  
-- Superblock optimization for O(1) bit counting
-
-### Configuration
-`conf.py`:
-defines `DATA_FOLDER` path - update when changing data location.
-and defines `ASKUR_ALPHABET` (sort order).
-
-## Common Patterns
-
-### Error Handling
-```python
-# Collection validation
-```
-Assert collection_name is not None, "Collection name is not set. Exiting."
-```
-# Alphabet validation
-```
-Assert alphabet is not None, "Alphabet is not set. Exiting."
-
-### Result Processing
-```python
-# Convert results to consistent format
-def result_as_list(self):
-    res = []
-    for items in self.results():
-        if isinstance(items, dict):
-            for key, value in items.items():
-                res.append(f"{key}: {value}")
-```
-
-### Alphabet Management
-The `Alphabet` class handles character encoding with special handling for multibyte characters and maintains `_used_alphabet` for space efficiency.
-
-## Integration Points
-- Collections are loaded via collection name string
-- Data folder path and alphabet configurable in `config.py`
-- Both Python and Cython versions expose identical interfaces
-- Search results are always returned as lists of strings
+See `DISTRIBUTION.md` for building and releasing.
