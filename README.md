@@ -1,5 +1,6 @@
+[![Tests](https://github.com/drengur/askur/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/drengur/askur/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Python 3.9+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/release/python-390/)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 
 # Askur
 
